@@ -17,8 +17,9 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const DIAS_AVISO = 30;
 
-const PERIODOS = [
-  { label: "90 días", entrega: "fecha_entrega_90dias", real: "fecha_real_90dias" },
+// La calificación de 90 días vive en `puestos_historial` (una por puesto); solo se alerta
+// la del puesto actual (etapa con fecha_inicio más reciente).
+const PERIODOS_ANUALES = [
   { label: "Anual 2025", entrega: "entrega_2025", real: "fecha_real_2025" },
   { label: "Anual 2026", entrega: "entrega_2026", real: "fecha_real_2026" },
   { label: "Anual 2027", entrega: "entrega_2027", real: "fecha_real_2027" },
@@ -87,10 +88,13 @@ Deno.serve(async () => {
   const { data: califs, error: errCalif } = await supabase
     .from("calificaciones")
     .select("*");
+  const { data: historial, error: errHist } = await supabase
+    .from("puestos_historial")
+    .select("emp_clave, puesto, fecha_inicio, fecha_entrega_90dias, fecha_real_90dias, created_at");
 
-  if (errEmp || errCalif) {
+  if (errEmp || errCalif || errHist) {
     return new Response(
-      JSON.stringify({ error: (errEmp || errCalif)?.message }),
+      JSON.stringify({ error: (errEmp || errCalif || errHist)?.message }),
       { status: 500, headers: { "Content-Type": "application/json" } }
     );
   }
@@ -100,9 +104,24 @@ Deno.serve(async () => {
   const vencidas: { nombre: string; clave: string; periodo: string; entrega: string }[] = [];
   const proximas: { nombre: string; clave: string; periodo: string; entrega: string }[] = [];
 
+  // Puesto actual de cada empleado
+  const actualByClave = new Map<string, any>();
+  for (const h of historial || []) {
+    const prev = actualByClave.get(h.emp_clave);
+    const clave = (x: any) => `${x.fecha_inicio || "9999-12-31"}|${x.created_at || ""}`;
+    if (!prev || clave(h) > clave(prev)) actualByClave.set(h.emp_clave, h);
+  }
+  for (const [clave, h] of actualByClave) {
+    if (!nombreByClave.has(clave)) continue;
+    const estatus = calcularEstatus(h.fecha_entrega_90dias, h.fecha_real_90dias);
+    const fila = { nombre: nombreByClave.get(clave)!, clave, periodo: `90 días (${h.puesto || "nuevo puesto"})`, entrega: h.fecha_entrega_90dias };
+    if (estatus === "V") vencidas.push(fila);
+    else if (estatus === "P") proximas.push(fila);
+  }
+
   for (const c of califs || []) {
     const nombre = nombreByClave.get(c.emp_clave) || c.emp_clave;
-    for (const p of PERIODOS) {
+    for (const p of PERIODOS_ANUALES) {
       const estatus = calcularEstatus(c[p.entrega], c[p.real]);
       const fila = { nombre, clave: c.emp_clave, periodo: p.label, entrega: c[p.entrega] };
       if (estatus === "V") vencidas.push(fila);
